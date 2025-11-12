@@ -1,0 +1,315 @@
+---
+title: "Modelo GJR-GARCH: Índice S&P 500"
+author: "Diego Pedraza Barajas 2105940X
+
+
+          Abigail Sampedro Gutierrez 2105944A
+          
+          
+            Ana Berenice Garcia Hernandez 2105931K"
+            
+lang: es
+format: html
+---
+
+# Introducción
+
+El objetivo de este ejercicio es conocer algunos métodos para medir la volatilidad, ya conocimos el modelo GARCH y ahora veremos una variante del mismo que es el GJR-GARCH
+
+Se cargan las librerías necesiarias:
+
+```{r}
+# Liberías de yahoo finance de Github:
+source("https://raw.githubusercontent.com/OscarVDelatorreTorres/yahooFinance/main/datosMultiplesYahooFinance.R")
+# Librerías de cuantificación de riesgos en Github:
+source("https://raw.githubusercontent.com/OscarVDelatorreTorres/riskManagementSuiteR/refs/heads/main/riskManagementSuiteFunctions.R")
+# Librerías de uso general:
+library(plotly)
+library(dplyr)
+library(tseries)
+library(quantmod)
+library(tidyverse)
+library(tibble)
+library(forecast)
+library(DT)
+library(rugarch)
+```
+
+## EXTRACCIÓN DE DATOS PARA S&P 500
+
+```{r}
+tickerV=c("^GSPC")
+deD=Sys.Date()-(3*365)
+hastaD=Sys.Date()
+per="D"
+paridadFX="USDMXN=X"
+convertirFX=c(TRUE) # Convertimos de USD a MXN
+
+DatosGSPC=historico_multiples_precios(tickers=tickerV,de=deD,hasta=hastaD,periodicidad=per,fxRate=paridadFX,whichToFX=convertirFX)
+preciosGSPC=DatosGSPC$tablaPrecios
+rendimientosGSPC=DatosGSPC$tablaRendimientosCont
+
+```
+
+## TABLA DE DATOS
+
+```{r}
+datatable(preciosGSPC)
+```
+
+## Tabla de rendimientos diarios
+
+```{r}
+datatable(
+rendimientosGSPC %>%
+mutate(GSPC = round(GSPC * 100, 4)) %>% 
+rename(`Rendimiento (%)` = GSPC),       
+options = list(pageLength = 10),
+caption = 'Tabla de rendimientos diarios del índice S&P 500 en MXN'
+)
+
+```
+
+## GRAFICA DE RENDIMIENTOS DIARIOS
+
+```{r}
+plot_ly(data = rendimientosGSPC,
+x = ~Date,
+y = ~GSPC,
+type = "scatter",
+mode = "lines",
+line = list(color = "darkorange"),
+name = "Rendimientos diarios") %>%
+layout(title = "Rendimientos diarios del S&P 500 (en MXN)",
+xaxis = list(title = "Fecha"),
+yaxis = list(title = "Rendimiento diario (%)"))
+
+```
+
+## GRAFICA DE LOS DATOS SIN PROCESAR
+
+```{r}
+plot_ly(data = preciosGSPC,
+x = ~Date,
+y = ~GSPC,
+type = "scatter",
+mode = "lines",
+line = list(color = "darkgreen"),
+name = "S&P 500 (MXN)") %>%
+layout(title = "Precio histórico del índice S&P 500 (GSPC) en pesos mexicanos",
+xaxis = list(title = "Fecha"),
+yaxis = list(title = "Nivel del índice (MXN)"),
+hovermode = "x unified")
+```
+
+## Suavizamineto exponencial landa 95%
+
+```{r}
+lambda1 <- 0.95
+pesos=lambda1^((1:(nrow(rendimientosGSPC))-1))
+varExp1=(1-lambda1)*sum(pesos*(rendimientosGSPC$GSPC^2))
+varTimeFixed=var(rendimientosGSPC$GSPC)
+
+cat("La volatilidad de S&P500 con suavizamiento exponencial (lambda=0.95) es:", sqrt(varExp1), "%\n")
+cat("La volatilidad del S&P500 con varianza de tiempo fijo es:", sqrt(varTimeFixed), "%\n")
+```
+
+## Suavizamineto exponencia landa 98%
+
+```{r}
+lambda2 <- 0.98
+pesos=lambda2^((1:(nrow(rendimientosGSPC))-1))
+varExp2=(1-lambda2)*sum(pesos*(rendimientosGSPC$GSPC^2))
+varTimeFixed=var(rendimientosGSPC$GSPC)
+
+cat("La volatilidad de S&P500 con suavizamiento exponencial (lambda=0.98) es:", sqrt(varExp2), "%\n")
+cat("La volatilidad del S&P500 con varianza de tiempo fijo es:", sqrt(varTimeFixed), "%\n")
+```
+
+## Creaccion de data frame
+
+```{r}
+suavExponMovil95=rollEWSigma(rendimientosGSPC$GSPC,lambda=0.95,ventana=100)
+suavExponMovil98=rollEWSigma(rendimientosGSPC$GSPC,lambda=0.98,ventana=100)
+
+tablaVolatilidades=data.frame(Fecha=rendimientosGSPC$Date,
+           Volatilidad_SE_95=suavExponMovil95,
+           Volatilidad_SE_98=suavExponMovil98) 
+```
+
+## MODELO GJR-GARCH
+
+$$
+\sigma_t^2 = \omega + \alpha_1 \varepsilon_{t-1}^2 + \gamma_1 I_{t-1} \varepsilon_{t-1}^2 + \beta_1 \sigma_{t-1}^2
+$$
+
+donde:
+
+$$
+I_{t-1} =
+\begin{cases}
+1, & \text{si } \varepsilon_{t-1} < 0 \\
+0, & \text{si } \varepsilon_{t-1} \ge 0
+\end{cases}
+$$
+
+-   $\sigma_t^2$: Varianza condicional o volatilidad esperada en el tiempo *t*.\
+-   $\omega$: Término constante o varianza mínima; representa la volatilidad base del proceso.\
+-   $\alpha_1$: Coeficiente ARCH; mide el **impacto de los choques recientes** (efecto de corto plazo).\
+-   $\gamma_1$: Coeficiente del efecto asimétrico (*leverage effect*); si es positivo, indica que **los rendimientos negativos generan un aumento adicional en la volatilidad**.\
+-   $\beta_1$: Coeficiente GARCH; mide la **persistencia de la volatilidad** (efecto de largo plazo).\
+-   $\varepsilon_{t-1}^2$: Choque o residuo al cuadrado del periodo anterior.\
+-   $I_{t-1}$: Indicador que vale 1 si el choque anterior fue negativo y 0 si fue positivo.
+
+```{r}
+spec_gjr <- ugarchspec(
+variance.model = list(model = "gjrGARCH", garchOrder = c(1, 1)),
+mean.model = list(armaOrder = c(0, 0), include.mean = TRUE),
+distribution.model = "norm"
+)
+
+fit_gjr <- ugarchfit(spec = spec_gjr, data = rendimientosGSPC$GSPC)
+```
+
+## VALORES DENTRO DEL MODELO
+
+```{r}
+fit_gjr@fit$matcoef[, 1:4]
+```
+
+```{r}
+vol_gjr <- sigma(fit_gjr)
+```
+
+```{r}
+tablaVol_GJR <- data.frame(
+Fecha = rendimientosGSPC$Date,
+Volatilidad_GJR_GARCH = vol_gjr
+)
+```
+
+## GRAFICA DEL MODELO
+
+```{r}
+plot_ly(data = tablaVol_GJR,
+x = ~Fecha,
+y = ~Volatilidad_GJR_GARCH,
+type = "scatter",
+mode = "lines",
+line = list(color = 'red'),
+name = "Volatilidad GJR-GARCH") %>%
+layout(title = "Volatilidad condicional estimada por modelo GJR-GARCH(1,1) — S&P 500",
+xaxis = list(title = "Fecha"),
+yaxis = list(title = "Volatilidad (σ diaria)"))
+```
+
+## CALCULO DEL MODELO GARCH
+
+$$
+\sigma_t^2 = \omega + \alpha_1 \varepsilon_{t-1}^2 + \beta_1 \sigma_{t-1}^2
+$$
+
+donde:
+
+-   $\sigma_t^2$ es la varianza condicional (volatilidad esperada en el periodo $t$),
+-   $\omega$ es la varianza mínima o constante,
+-   $\alpha_1$ mide el impacto de los choques recientes ($\varepsilon_{t-1}^2$),
+-   $\beta_1$ representa la persistencia de la volatilidad pasada ($\sigma_{t-1}^2$).
+
+```{r}
+spec <- ugarchspec(variance.model = list(model = "sGARCH", garchOrder = c(1, 1)),
+mean.model = list(armaOrder = c(0, 0), include.mean = TRUE),
+distribution.model = "norm")
+garch_fit <- ugarchfit(spec = spec, data = rendimientosGSPC$GSPC)
+```
+
+## VALORES DENTRO DEL MODELO
+
+```{r}
+tabla_resultados <- garch_fit@fit$matcoef
+tabla_resultados[, 1:4]
+```
+
+```{r}
+varianzas_garch <- sigma(garch_fit)^2
+```
+
+```{r}
+df_varianzas_garch <- data.frame(
+Fecha = rendimientosGSPC$Date,
+Varianza = varianzas_garch
+)
+```
+
+## GRAFICA DEL MODELO GARCH
+
+```{r}
+plot_ly(data = df_varianzas_garch,
+x = ~Fecha,
+y = ~Varianza,
+type = "scatter",
+mode = "lines",
+line = list(color = "blue"),
+name = "Varianza GARCH") %>%
+layout(title = "Varianza condicional estimada por modelo GARCH(1,1) — S&P 500",
+xaxis = list(title = "Fecha"),
+yaxis = list(title = "Varianza (σ² diaria)"))
+
+```
+
+
+
+## Tabla comparativa
+
+```{r}
+
+precios <- preciosGSPC %>%
+rename(MXX = GSPC) %>%
+mutate(
+PL = c(0, diff(MXX)),                         # Diferencia diaria de precios
+r = c(0, diff(log(MXX)))                      # Rendimiento continuo (log)
+)
+
+# --- 1️⃣ Gráfica de precios históricos ---
+
+fig2a = plot_ly() %>%
+add_trace(data = precios, x = ~Date, y = ~MXX,
+type = "scatter", mode = "lines", name = "Precio",
+line = list(color = "darkgreen"))
+
+# --- 2️⃣ Gráfica de variaciones porcentuales ---
+
+fig2b = plot_ly() %>%
+add_trace(data = precios, x = ~Date, y = ~PL,
+type = "scatter", mode = "lines", name = "Variación diaria",
+line = list(color = "orange"))
+
+# --- 3️⃣ Gráfica de modelos GARCH ---
+
+fig2c = plot_ly() %>%
+add_trace(data = tablaVol_GJR, x = ~Fecha, y = ~Volatilidad_GJR_GARCH^2,
+type = "scatter", mode = "lines", name = "Varianza GJR-GARCH",
+line = list(color = "red")) %>%
+add_trace(data = df_varianzas_garch, x = ~Fecha, y = ~Varianza,
+type = "scatter", mode = "lines", name = "Varianza GARCH",
+line = list(color = "blue")) %>%
+  add_trace(data=tablaVolatilidades,x=~Fecha,y=~Volatilidad_SE_95,
+            type="scatter",mode="lines",name="Volatilidad SE (λ=0.95)") %>%
+  add_trace(data=tablaVolatilidades,x=~Fecha,y=~Volatilidad_SE_98,
+            type="scatter",mode="lines",name="Volatilidad SE (λ=0.98)")
+
+# --- Combinar las tres en una sola figura ---
+
+fig2 = subplot(fig2a, fig2b, fig2c, nrows = 3, shareX = TRUE, titleX = TRUE)
+
+fig2
+
+```
+
+## Resultados
+
+En la gráfica se muestran cuatro estimaciones de la varianza condicional diaria del índice S&P 500.
+
+Tanto el modelo GJR-GARCH como el GARCH siguen una tendencia muy similar, mostrando picos de volatilidad en los mismos periodos, especialmente a inicios de 2025, donde se observa un incremento pronunciado en la varianza. Sin embargo, el modelo GJR-GARCH reacciona con mayor intensidad ante estos movimientos, lo que se debe a su capacidad para incorporar el efecto apalancamiento, es decir, el aumento más fuerte de la volatilidad cuando se presentan choques negativos en el mercado. El modelo GARCH, por su parte, tiende a suavizar más los picos y no distingue entre choques positivos o negativos, lo que puede hacer que subestime la volatilidad en periodos de crisis.Los modelos de suavizamiento exponencial con λ = 0.95 y λ = 0.98 muestran una evolución más estable de la varianza. El suavizamiento con λ = 0.95 responde más rápido a los cambios recientes, por lo que sus picos son más marcados, mientras que el de λ = 0.98 reacciona de forma más lenta y presenta una curva más suave. En comparación con los modelos GARCH, los suavizamientos exponenciales tienden a capturar bien la tendencia general de la volatilidad, pero no reflejan con precisión los episodios de alta volatilidad ni los efectos asimétricos.
+
+ 
